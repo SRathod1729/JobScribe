@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  color: #e7eaf2;
+  background: #10131b;
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --color-ink: 16 19 27;
+  --color-panel: 23 27 38;
+  --color-sidebar: 19 23 34;
+  --color-field: 17 21 31;
+  --color-line: 39 45 58;
+  --slate-50: 248 250 252;
+  --slate-100: 241 245 249;
+  --slate-200: 226 232 240;
+  --slate-300: 203 213 225;
+  --slate-400: 148 163 184;
+  --slate-500: 100 116 139;
+  --slate-600: 71 85 105;
+  --slate-700: 51 65 85;
+  --slate-800: 30 41 59;
+  --slate-900: 15 23 42;
+}
+
+:root[data-theme='light'] {
+  color: #1e293b;
+  background: #f4f6fb;
+  color-scheme: light;
+  --color-ink: 244 246 251;
+  --color-panel: 255 255 255;
+  --color-sidebar: 255 255 255;
+  --color-field: 248 250 252;
+  --color-line: 226 232 240;
+  --slate-50: 15 23 42;
+  --slate-100: 30 41 59;
+  --slate-200: 51 65 85;
+  --slate-300: 71 85 105;
+  --slate-400: 100 116 139;
+  --slate-500: 100 116 139;
+  --slate-600: 148 163 184;
+  --slate-700: 203 213 225;
+  --slate-800: 226 232 240;
+  --slate-900: 241 245 249;
+}
+
+html, body { background: rgb(var(--color-ink)); transition: background-color 180ms ease, color 180ms ease; }
+:root[data-theme='light'] [class~='bg-white/5'] { background-color: rgb(15 23 42 / 0.04); }
+:root[data-theme='light'] [class~='hover:bg-white/5']:hover { background-color: rgb(15 23 42 / 0.05); }
+:root[data-theme='light'] [class~='hover:bg-white/[.02]']:hover { background-color: rgb(15 23 42 / 0.035); }
+:root[data-theme='light'] [class~='text-blue-200'],
+:root[data-theme='light'] [class~='text-blue-300'] { color: #3157bf; }
+:root[data-theme='light'] [class~='text-violet-200'],
+:root[data-theme='light'] [class~='text-violet-300'] { color: #6d4bc3; }
+:root[data-theme='light'] [class~='text-emerald-300'],
+:root[data-theme='light'] [class~='text-emerald-400'] { color: #16703d; }
+:root[data-theme='light'] [class~='text-amber-300'],
+:root[data-theme='light'] [class~='text-amber-400'] { color: #8a5b00; }
+:root[data-theme='light'] [class~='text-rose-300'] { color: #be3452; }
+:root[data-theme='light'] [class~='text-pink-300'] { color: #af3574; }
+:root[data-theme='light'] [class~='text-indigo-300'] { color: #4f46a5; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+::selection { background: #6f8cff55; }
