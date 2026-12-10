@@ -1,15 +1,77 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Bell, Menu, Plus, Search, Sparkles } from 'lucide-react'
+import { Bell, FileText, Menu, Plus, Search, Sparkles, X } from 'lucide-react'
 import { recentActivity } from '../data/dashboardData.js'
 import { useAppData } from '../context/AppDataContext.jsx'
+import { getStoredDocuments } from '../services/documentStorage.js'
+
+function normalizeSearch(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
 
 export default function Topbar({ onMenuClick }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const { setIsApplicationModalOpen } = useAppData()
+  const { applications, resumes, documents, setIsApplicationModalOpen } = useAppData()
   const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [searchText, setSearchText] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [storedDocuments, setStoredDocuments] = useState([])
+  const [documentsLoaded, setDocumentsLoaded] = useState(false)
+  const [documentsLoading, setDocumentsLoading] = useState(false)
+  const [documentsSearchError, setDocumentsSearchError] = useState(false)
   const notificationAreaRef = useRef(null)
+  const searchAreaRef = useRef(null)
+  const documentsLoadStarted = useRef(false)
+  const normalizedQuery = normalizeSearch(searchText)
+
+  useEffect(() => {
+    if (!normalizedQuery || documentsLoaded || documentsLoadStarted.current) return undefined
+
+    documentsLoadStarted.current = true
+    setDocumentsLoading(true)
+    getStoredDocuments()
+      .then((items) => { setStoredDocuments(items) })
+      .catch(() => { setDocumentsSearchError(true) })
+      .finally(() => {
+        setDocumentsLoaded(true)
+        setDocumentsLoading(false)
+      })
+    return undefined
+  }, [normalizedQuery, documentsLoaded])
+
+  const searchResults = useMemo(() => {
+    if (!normalizedQuery) return []
+    const results = []
+    const matches = (values) => values.some((value) => normalizeSearch(value).includes(normalizedQuery))
+    const searchTerm = searchText.trim().replace(/\s+/g, ' ')
+
+    applications.forEach((application) => {
+      if (matches([application.company, application.companyName, application.title, application.jobTitle, application.role])) {
+        results.push({ id: `application-${application.id}`, kind: 'Application', title: application.company ?? application.companyName ?? 'Application', description: application.title ?? application.jobTitle ?? application.role ?? 'Job application', to: `/applications?search=${encodeURIComponent(searchTerm)}` })
+      }
+    })
+
+    resumes.forEach((resume) => {
+      if (matches([resume.name, resume.title])) {
+        results.push({ id: `resume-${resume.id}`, kind: 'Resume', title: resume.name ?? resume.title ?? 'Resume', description: resume.isDefault ? 'Default resume' : 'Saved resume', to: `/resumes?resumeId=${encodeURIComponent(resume.id)}` })
+      }
+    })
+
+    const documentsById = new Map()
+    ;[...documents, ...storedDocuments].forEach((document) => {
+      const id = String(document.id ?? `${document.name}-${document.type}`)
+      const existing = documentsById.get(id)
+      if (!existing || document.source === 'upload') documentsById.set(id, document)
+    })
+    documentsById.forEach((document) => {
+      if (matches([document.name, document.title])) {
+        results.push({ id: `document-${document.id}`, kind: 'Document', title: document.name ?? document.title ?? 'Document', description: document.type ?? 'Job search document', to: `/documents?search=${encodeURIComponent(searchTerm)}` })
+      }
+    })
+
+    return results
+  }, [applications, resumes, documents, storedDocuments, normalizedQuery, searchText])
 
   useEffect(() => {
     if (!notificationsOpen) return undefined
@@ -34,14 +96,42 @@ export default function Topbar({ onMenuClick }) {
 
   useEffect(() => {
     setNotificationsOpen(false)
+    setSearchOpen(false)
+    setSearchText('')
   }, [location.pathname])
+
+  useEffect(() => {
+    if (!searchOpen) return undefined
+
+    function closeSearchOnOutsideClick(event) {
+      if (!searchAreaRef.current?.contains(event.target)) setSearchOpen(false)
+    }
+
+    function closeSearchOnEscape(event) {
+      if (event.key === 'Escape') setSearchOpen(false)
+    }
+
+    document.addEventListener('pointerdown', closeSearchOnOutsideClick)
+    document.addEventListener('keydown', closeSearchOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeSearchOnOutsideClick)
+      document.removeEventListener('keydown', closeSearchOnEscape)
+    }
+  }, [searchOpen])
 
   return (
     <header className="sticky top-0 z-20 flex h-[72px] items-center gap-4 border-b border-line bg-ink/90 px-4 backdrop-blur md:px-8">
       <button onClick={onMenuClick} aria-label="Open navigation" className="grid h-9 w-9 place-items-center rounded-lg text-slate-400 hover:bg-white/5 lg:hidden"><Menu size={20} /></button>
-      <div className="relative max-w-xl flex-1">
+      <div ref={searchAreaRef} className="relative max-w-xl flex-1">
         <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-        <input aria-label="Search" placeholder="Search jobs, companies, resumes..." className="h-10 w-full rounded-lg border border-line bg-panel pl-10 pr-4 text-sm text-slate-200 outline-none placeholder:text-slate-500 focus:border-accent/70" />
+        <input aria-label="Search applications, resumes, and documents" aria-expanded={searchOpen && Boolean(normalizedQuery)} aria-controls="global-search-results" role="combobox" autoComplete="off" value={searchText} onFocus={() => setSearchOpen(true)} onChange={(event) => { setSearchText(event.target.value); setSearchOpen(true) }} placeholder="Search jobs, companies, resumes..." className="h-10 w-full rounded-lg border border-line bg-panel pl-10 pr-10 text-sm text-slate-200 outline-none placeholder:text-slate-500 focus:border-accent/70" />
+        {searchText && <button type="button" aria-label="Clear search" onClick={() => { setSearchText(''); setSearchOpen(true) }} className="absolute right-10 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"><X size={15} /></button>}
+        {searchOpen && normalizedQuery && <section id="global-search-results" role="listbox" aria-label="Search results" className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+          {searchResults.length ? <ul className="max-h-96 divide-y divide-line overflow-y-auto">{searchResults.map((result) => <li key={result.id}><button type="button" role="option" onClick={() => { setSearchOpen(false); navigate(result.to) }} className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-white/5"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-accent/10 text-blue-300"><FileText size={16} /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-slate-200">{result.title}</span><span className="mt-0.5 block truncate text-xs text-slate-500">{result.description}</span></span><span className="shrink-0 rounded-md bg-white/5 px-2 py-1 text-[10px] text-slate-400">{result.kind}</span></button></li>)}</ul>
+            : documentsLoading || (!documentsLoaded && !documentsSearchError) ? <p role="status" className="px-4 py-5 text-center text-sm text-slate-400">Searching your saved documents...</p>
+              : <div className="px-4 py-5 text-center"><p className="text-sm font-medium text-slate-300">No results found</p><p className="mt-1 text-xs text-slate-500">Try another company, role, resume, or document name.</p></div>}
+          {documentsSearchError && <p role="status" className="border-t border-line px-4 py-2 text-[11px] text-amber-300">Some saved documents could not be searched.</p>}
+        </section>}
         <kbd className="absolute right-3 top-1/2 hidden -translate-y-1/2 rounded border border-line px-1.5 py-0.5 text-[10px] text-slate-500 sm:block">⌘ K</kbd>
       </div>
       <button type="button" onClick={() => navigate('/ai-suggestions')} className="hidden items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm text-slate-300 hover:bg-white/5 sm:flex"><Sparkles size={15} className="text-violet-300" />AI assistant</button>

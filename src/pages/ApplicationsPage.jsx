@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { BriefcaseBusiness, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { useAppData } from '../context/AppDataContext.jsx'
 import PageHeader from '../components/PageHeader.jsx'
@@ -30,11 +31,15 @@ function matchesSearch(application, normalizedQuery) {
 
 export default function ApplicationsPage() {
   const { applications, setApplications } = useAppData()
+  const [searchParams] = useSearchParams()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('All statuses')
   const [sort, setSort] = useState('Newest first')
   const [editor, setEditor] = useState(null)
   const [deleteId, setDeleteId] = useState(null)
+  useEffect(() => {
+    setQuery(searchParams.get('search') ?? '')
+  }, [searchParams])
   const visible = useMemo(() => {
     const normalizedQuery = normalizeSearchText(query)
 

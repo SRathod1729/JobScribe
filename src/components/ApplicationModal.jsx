@@ -19,10 +19,28 @@ function createBlankApplication() {
 export default function ApplicationModal({ application = null, onClose }) {
   const { setApplications } = useAppData()
   const [form, setForm] = useState(() => application ? { ...application } : createBlankApplication())
+  const [errors, setErrors] = useState({})
   const isEditing = Boolean(application)
+
+  function updateField(name, value) {
+    setForm((current) => ({ ...current, [name]: value }))
+    if (name === 'company' || name === 'title') {
+      setErrors((current) => ({
+        ...current,
+        [name]: value.trim() ? '' : `${name === 'company' ? 'Company' : 'Job title'} is required.`,
+      }))
+    }
+  }
 
   function saveApplication(event) {
     event.preventDefault()
+
+    const nextErrors = {
+      company: form.company.trim() ? '' : 'Company is required.',
+      title: form.title.trim() ? '' : 'Job title is required.',
+    }
+    setErrors(nextErrors)
+    if (Object.values(nextErrors).some(Boolean)) return
 
     const savedApplication = {
       ...form,
@@ -31,8 +49,6 @@ export default function ApplicationModal({ application = null, onClose }) {
       location: form.location.trim(),
       url: form.url.trim(),
     }
-
-    if (!savedApplication.company || !savedApplication.title) return
 
     if (isEditing) {
       setApplications((items) => items.map((item) => (
@@ -47,7 +63,7 @@ export default function ApplicationModal({ application = null, onClose }) {
 
   return (
     <Modal title={isEditing ? 'Edit application' : 'Add application'} onClose={onClose}>
-      <form onSubmit={saveApplication} className="space-y-4">
+      <form noValidate onSubmit={saveApplication} className="space-y-4">
         {[
           ['Company', 'company'],
           ['Job title', 'title'],
@@ -57,12 +73,14 @@ export default function ApplicationModal({ application = null, onClose }) {
           <label key={name} className={labelClass}>
             {label}
             <input
-              required={name === 'company' || name === 'title'}
-              className={inputClass}
+              aria-invalid={Boolean(errors[name])}
+              aria-describedby={errors[name] ? `${name}-error` : undefined}
+              className={`${inputClass} ${errors[name] ? 'border-rose-400 focus:border-rose-400' : ''}`}
               value={form[name] ?? ''}
-              onChange={(event) => setForm({ ...form, [name]: event.target.value })}
+              onChange={(event) => updateField(name, event.target.value)}
               placeholder={label}
             />
+            {errors[name] && <span id={`${name}-error`} role="alert" className="mt-1 block text-xs font-normal text-rose-300">{errors[name]}</span>}
           </label>
         ))}
 

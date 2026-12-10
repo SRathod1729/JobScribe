@@ -1,8 +1,10 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react'
+import { getDefaultResumeId, getStoredMetadataDocuments, getStoredResumes } from '../services/documentStorage.js'
 
 const AppDataContext = createContext(null)
 const SETTINGS_STORAGE_KEY = 'jobscribe-settings'
 const APPLICATIONS_STORAGE_KEY = 'jobScribeApplications'
+const REMINDERS_STORAGE_KEY = 'jobScribeReminders'
 const applicationStatuses = ['Saved', 'Applied', 'Interview', 'Offer', 'Rejected']
 
 const defaultSettings = {
@@ -98,18 +100,67 @@ const startingReminders = [
   { id: 3, company: 'Notion', title: 'UX Engineer', date: daysAhead(4), note: 'Ask about the next steps', completed: true },
 ]
 
+function loadReminders() {
+  try {
+    const savedReminders = localStorage.getItem(REMINDERS_STORAGE_KEY)
+    if (savedReminders === null) return startingReminders
+
+    const parsedReminders = JSON.parse(savedReminders)
+    if (!Array.isArray(parsedReminders)) return startingReminders
+    if (parsedReminders.length === 0) return []
+
+    const usedIds = new Set()
+    const validReminders = parsedReminders.reduce((items, reminder, index) => {
+      if (!reminder || typeof reminder !== 'object' || Array.isArray(reminder)) return items
+
+      const company = typeof reminder.company === 'string' ? reminder.company.trim() : ''
+      const title = typeof reminder.title === 'string' ? reminder.title.trim() : ''
+      if (!company || !title) return items
+
+      const id = reminder.id ?? `saved-${Date.now()}-${index}`
+      const idKey = String(id)
+      if (usedIds.has(idKey)) return items
+      usedIds.add(idKey)
+
+      const date = typeof reminder.date === 'string' && !Number.isNaN(Date.parse(reminder.date))
+        ? reminder.date
+        : new Date().toISOString().slice(0, 10)
+
+      items.push({
+        ...reminder,
+        id,
+        company,
+        title,
+        date,
+        note: typeof reminder.note === 'string' ? reminder.note : '',
+        completed: reminder.completed === true,
+      })
+      return items
+    }, [])
+
+    return validReminders.length ? validReminders : startingReminders
+  } catch {
+    // Keep the sample reminders available if storage contains invalid JSON or is unavailable.
+    return startingReminders
+  }
+}
+
 export function AppDataProvider({ children }) {
   const [applications, setApplications] = useState(loadApplications)
   const [resumes, setResumes] = useState([
     { id: 1, name: 'Jordan_Davis_Product_Resume.pdf', size: '248 KB', updated: 'Jun 8, 2024', isDefault: true },
     { id: 2, name: 'Jordan_Davis_Engineering_Resume.pdf', size: '312 KB', updated: 'Jun 2, 2024', isDefault: false },
   ])
+  const [resumesLoading, setResumesLoading] = useState(true)
+  const [resumesError, setResumesError] = useState('')
   const [documents, setDocuments] = useState([
     { id: 1, name: 'Product Designer Cover Letter.pdf', type: 'Cover letter', size: '84 KB', updated: 'Jun 8, 2024' },
     { id: 2, name: 'Figma Interview Notes.docx', type: 'Interview notes', size: '22 KB', updated: 'Jun 10, 2024' },
     { id: 3, name: 'Portfolio Links.pdf', type: 'Portfolio', size: '126 KB', updated: 'Jun 5, 2024' },
   ])
-  const [reminders, setReminders] = useState(startingReminders)
+  const [documentsLoading, setDocumentsLoading] = useState(true)
+  const [documentsError, setDocumentsError] = useState('')
+  const [reminders, setReminders] = useState(loadReminders)
   const [isApplicationModalOpen, setIsApplicationModalOpen] = useState(false)
   const [settings, setSettings] = useState(loadSettings)
 
@@ -121,6 +172,78 @@ export function AppDataProvider({ children }) {
     }
   }, [applications])
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(reminders))
+    } catch {
+      // The app remains usable if browser storage is disabled or full.
+    }
+  }, [reminders])
+
+  useEffect(() => {
+    let isMounted = true
+
+    Promise.all([getStoredResumes(), getDefaultResumeId()])
+      .then(([storedResumes, defaultResumeId]) => {
+        if (!isMounted) return
+
+        const orderedResumes = [...storedResumes].sort((a, b) => b.uploadDate.localeCompare(a.uploadDate))
+        const selectedDefault = defaultResumeId ?? orderedResumes.find((resume) => resume.isDefault)?.id
+
+        setResumes((currentResumes) => {
+          const storedIds = new Set(orderedResumes.map((resume) => String(resume.id)))
+          const uploadsAddedDuringLoading = currentResumes.filter((resume) => (
+            resume.source === 'upload' && !storedIds.has(String(resume.id))
+          ))
+          const samples = currentResumes.filter((resume) => resume.source !== 'upload')
+          const mergedResumes = [...orderedResumes, ...uploadsAddedDuringLoading, ...samples]
+
+          if (selectedDefault && mergedResumes.some((resume) => String(resume.id) === String(selectedDefault))) {
+            return mergedResumes.map((resume) => ({
+              ...resume,
+              isDefault: String(resume.id) === String(selectedDefault),
+            }))
+          }
+
+          return mergedResumes
+        })
+      })
+      .catch((storageError) => {
+        if (isMounted) setResumesError(storageError.message || 'Could not load saved resumes.')
+      })
+      .finally(() => {
+        if (isMounted) setResumesLoading(false)
+      })
+
+    return () => { isMounted = false }
+  }, [])
+
+  useEffect(() => {
+    let isMounted = true
+
+    getStoredMetadataDocuments()
+      .then((storedDocuments) => {
+        if (!isMounted) return
+
+        setDocuments((currentDocuments) => {
+          const documentsById = new Map(storedDocuments.map((document) => [String(document.id), document]))
+          currentDocuments.forEach((document) => {
+            const id = String(document.id)
+            if (!documentsById.has(id)) documentsById.set(id, document)
+          })
+          return [...documentsById.values()]
+        })
+      })
+      .catch((storageError) => {
+        if (isMounted) setDocumentsError(storageError.message || 'Could not load saved documents.')
+      })
+      .finally(() => {
+        if (isMounted) setDocumentsLoading(false)
+      })
+
+    return () => { isMounted = false }
+  }, [])
+
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = settings.theme === 'Light' ? 'light' : 'dark'
     try {
@@ -130,7 +253,7 @@ export function AppDataProvider({ children }) {
     }
   }, [settings])
 
-  return <AppDataContext.Provider value={{ applications, setApplications, resumes, setResumes, documents, setDocuments, reminders, setReminders, settings, setSettings, isApplicationModalOpen, setIsApplicationModalOpen }}>{children}</AppDataContext.Provider>
+  return <AppDataContext.Provider value={{ applications, setApplications, resumes, setResumes, resumesLoading, resumesError, documents, setDocuments, documentsLoading, documentsError, reminders, setReminders, settings, setSettings, isApplicationModalOpen, setIsApplicationModalOpen }}>{children}</AppDataContext.Provider>
 }
 
 export function useAppData() {

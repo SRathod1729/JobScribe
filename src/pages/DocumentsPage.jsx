@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Download, File, FileText, Image, Plus, Search, Trash2, Upload, X } from 'lucide-react'
 import { useAppData } from '../context/AppDataContext.jsx'
 import PageHeader from '../components/PageHeader.jsx'
@@ -6,6 +7,7 @@ import EmptyState from '../components/EmptyState.jsx'
 import Modal from '../components/Modal.jsx'
 import { inputClass, labelClass, primaryButton, secondaryButton } from '../components/FormFields.jsx'
 import { deleteStoredDocument, getStoredDocuments, saveStoredDocument } from '../services/documentStorage.js'
+import { validateUploadedFile } from '../services/fileValidation.js'
 
 const types = ['Cover letter', 'Interview notes', 'Portfolio', 'Other']
 const supportedExtensions = ['pdf', 'doc', 'docx', 'txt', 'rtf', 'png', 'jpg', 'jpeg', 'webp']
@@ -34,24 +36,36 @@ function makeId() {
 }
 
 export default function DocumentsPage() {
-  const { documents, setDocuments } = useAppData()
+  const { documents, setDocuments, documentsLoading, documentsError } = useAppData()
+  const [searchParams] = useSearchParams()
   const fileInput = useRef(null)
   const [uploadedDocuments, setUploadedDocuments] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [isUploading, setIsUploading] = useState(false)
+  const [isSavingMetadata, setIsSavingMetadata] = useState(false)
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
   const [form, setForm] = useState({ name: '', type: 'Other' })
   const [deleteId, setDeleteId] = useState(null)
   const [previewDocument, setPreviewDocument] = useState(null)
+  const [previewText, setPreviewText] = useState('')
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    setQuery(searchParams.get('search') ?? '')
+  }, [searchParams])
 
   useEffect(() => {
     let isMounted = true
 
     getStoredDocuments()
       .then((savedDocuments) => {
-        if (isMounted) setUploadedDocuments(savedDocuments.sort((a, b) => b.uploadDate.localeCompare(a.uploadDate)))
+        if (isMounted) {
+          const uploads = savedDocuments
+            .filter((document) => document.source === 'upload')
+            .sort((a, b) => String(b.uploadDate ?? '').localeCompare(String(a.uploadDate ?? '')))
+          setUploadedDocuments(uploads)
+        }
       })
       .catch((storageError) => {
         if (isMounted) setError(storageError.message || 'Could not load saved files.')
@@ -76,35 +90,35 @@ export default function DocumentsPage() {
     setError('')
     if (!file) return
 
-    const extension = file.name.split('.').pop()?.toLowerCase()
-    if (!supportedExtensions.includes(extension)) {
-      setError(`“${file.name}” is not a supported file type. Upload a PDF, Word document, text file, or image.`)
-      return
-    }
-
-    if (file.size > maxFileSize) {
-      setError('Files must be 25 MB or smaller. Choose a smaller file and try again.')
-      return
-    }
-
-    const uploadDate = new Date().toISOString()
-    const savedDocument = {
-      id: makeId(),
-      name: file.name,
-      type: getCategory(file.name),
-      size: formatFileSize(file.size),
-      fileSize: file.size,
-      updated: formatUploadDate(uploadDate),
-      uploadDate,
-      mimeType: file.type || 'application/octet-stream',
-      blob: file.slice(0, file.size, file.type || 'application/octet-stream'),
-      source: 'upload',
-    }
-
     setIsUploading(true)
     try {
+      if (file.size > maxFileSize) {
+        setError('Files must be 25 MB or smaller. Choose a smaller file and try again.')
+        return
+      }
+
+      const validation = await validateUploadedFile(file, supportedExtensions)
+      if (!validation.valid) {
+        setError(`${file.name}: ${validation.error}`)
+        return
+      }
+
+      const uploadDate = new Date().toISOString()
+      const savedDocument = {
+        id: makeId(),
+        name: file.name,
+        type: getCategory(file.name),
+        size: formatFileSize(file.size),
+        fileSize: file.size,
+        updated: formatUploadDate(uploadDate),
+        uploadDate,
+        mimeType: validation.mimeType,
+        blob: file.slice(0, file.size, validation.mimeType),
+        source: 'upload',
+      }
+
       await saveStoredDocument(savedDocument)
-      setUploadedDocuments((items) => [savedDocument, ...items])
+      setUploadedDocuments((items) => [savedDocument, ...items.filter((item) => String(item.id) !== String(savedDocument.id))])
     } catch (storageError) {
       setError(storageError.message || 'The file could not be saved. Check your available browser storage and try again.')
     } finally {
@@ -118,18 +132,65 @@ export default function DocumentsPage() {
     addFile(file)
   }
 
-  function saveDocument(event) {
+  async function saveDocument(event) {
     event.preventDefault()
     if (!form.name.trim()) return
-    setDocuments((items) => [{ ...form, id: makeId(), size: '—', updated: 'Just now' }, ...items])
-    setAdding(false)
-    setForm({ name: '', type: 'Other' })
+
+    const uploadDate = new Date().toISOString()
+    const savedDocument = {
+      ...form,
+      id: makeId(),
+      size: '—',
+      updated: formatUploadDate(uploadDate),
+      uploadDate,
+      source: 'metadata',
+    }
+
+    setIsSavingMetadata(true)
+    setError('')
+    try {
+      await saveStoredDocument(savedDocument)
+      setDocuments((items) => [savedDocument, ...items.filter((item) => String(item.id) !== String(savedDocument.id))])
+      setAdding(false)
+      setForm({ name: '', type: 'Other' })
+    } catch (storageError) {
+      setError(storageError.message || 'The document could not be saved. Please try again.')
+    } finally {
+      setIsSavingMetadata(false)
+    }
   }
 
   async function openPreview(document) {
     if (!document.blob) return
-    const url = URL.createObjectURL(document.blob)
-    setPreviewDocument({ ...document, url })
+
+    const validation = await validateUploadedFile({
+      name: document.name,
+      type: document.mimeType,
+      arrayBuffer: () => document.blob.arrayBuffer(),
+    }, supportedExtensions)
+
+    if (!validation.valid) {
+      setError(`${validation.error} Use Download to save the file instead.`)
+      return
+    }
+
+    let previewKind = 'download'
+    let url = null
+    let text = ''
+
+    if (['png', 'jpg', 'jpeg', 'webp'].includes(validation.extension)) {
+      previewKind = 'image'
+      url = URL.createObjectURL(new Blob([document.blob], { type: validation.mimeType }))
+    } else if (validation.extension === 'pdf') {
+      previewKind = 'pdf'
+      url = URL.createObjectURL(new Blob([document.blob], { type: validation.mimeType }))
+    } else if (validation.extension === 'txt') {
+      previewKind = 'text'
+      text = await document.blob.text()
+    }
+
+    setPreviewText(text)
+    setPreviewDocument({ ...document, mimeType: validation.mimeType, previewKind, url })
   }
 
   function downloadDocument(document) {
@@ -138,19 +199,23 @@ export default function DocumentsPage() {
     const link = window.document.createElement('a')
     link.href = url
     link.download = document.name
+    link.style.display = 'none'
+    window.document.body.appendChild(link)
     link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    window.setTimeout(() => {
+      link.remove()
+      URL.revokeObjectURL(url)
+    }, 60_000)
   }
 
   async function confirmDelete() {
-    const selectedDocument = uploadedDocuments.find((document) => document.id === deleteId)
+    const selectedDocument = allDocuments.find((document) => String(document.id) === String(deleteId))
     try {
-      if (selectedDocument) {
+      if (selectedDocument?.source === 'upload' || selectedDocument?.source === 'metadata') {
         await deleteStoredDocument(selectedDocument.id)
-        setUploadedDocuments((items) => items.filter((document) => document.id !== deleteId))
-      } else {
-        setDocuments((items) => items.filter((document) => document.id !== deleteId))
       }
+      setUploadedDocuments((items) => items.filter((document) => String(document.id) !== String(deleteId)))
+      setDocuments((items) => items.filter((document) => String(document.id) !== String(deleteId)))
       if (previewDocument?.id === deleteId) setPreviewDocument(null)
       setDeleteId(null)
       setError('')
@@ -159,12 +224,6 @@ export default function DocumentsPage() {
     }
   }
 
-  const canPreview = previewDocument && (
-    previewDocument.mimeType.startsWith('image/') ||
-    previewDocument.mimeType === 'application/pdf' ||
-    previewDocument.mimeType.startsWith('text/')
-  )
-
   return <div>
     <PageHeader eyebrow="Your library" title="Documents" description="Keep the files that support your applications organized in one place." action={<>
       <button type="button" disabled={isUploading} className={secondaryButton} onClick={() => fileInput.current?.click()}><Upload size={15} />{isUploading ? 'Saving file...' : 'Upload file'}</button>
@@ -172,10 +231,10 @@ export default function DocumentsPage() {
     </>} />
 
     <input ref={fileInput} type="file" accept={supportedExtensions.map((extension) => `.${extension}`).join(',')} className="hidden" onChange={handleFileChange} />
-    {error && <div role="alert" className="mb-4 flex items-start justify-between gap-4 rounded-lg border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-sm text-rose-200"><p>{error}</p><button type="button" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
+    {(error || documentsError) && <div role="alert" className="mb-4 flex items-start justify-between gap-4 rounded-lg border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-sm text-rose-200"><p>{error || documentsError}</p><button type="button" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
     <div className="relative mb-4 max-w-lg"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" /><input aria-label="Search documents" className={`${inputClass} mt-0 pl-9`} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search documents..." /></div>
 
-    {isLoading ? <div role="status" className="rounded-xl border border-line bg-panel p-6 text-sm text-slate-400">Loading saved documents...</div>
+    {documentsLoading || isLoading ? <div role="status" className="rounded-xl border border-line bg-panel p-6 text-sm text-slate-400">Loading saved documents...</div>
       : !visible.length ? <EmptyState title={query ? 'No matching documents' : 'No documents yet'} description={query ? 'Try a different search term.' : 'Add or upload a job search document to get started.'} />
         : <div className="overflow-hidden rounded-xl border border-line bg-panel">
           <div className="hidden grid-cols-[minmax(0,1fr)_150px_100px_120px_120px] gap-4 border-b border-line px-5 py-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:grid"><span>Name</span><span>Category</span><span>File size</span><span>Uploaded</span><span className="text-right">Actions</span></div>
@@ -190,12 +249,12 @@ export default function DocumentsPage() {
           </article>)}</div>
         </div>}
 
-    {adding && <Modal title="Add a document" onClose={() => setAdding(false)}><form onSubmit={saveDocument} className="space-y-4"><label className={labelClass}>Document name<input autoFocus required className={inputClass} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="e.g. Product cover letter" /></label><label className={labelClass}>Category<select className={inputClass} value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>{types.map((type) => <option key={type}>{type}</option>)}</select></label><div className="flex justify-end gap-2"><button type="button" className={secondaryButton} onClick={() => setAdding(false)}>Cancel</button><button type="submit" className={primaryButton}>Add document</button></div></form></Modal>}
+    {adding && <Modal title="Add a document" onClose={() => setAdding(false)}><form onSubmit={saveDocument} className="space-y-4"><label className={labelClass}>Document name<input autoFocus required className={inputClass} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="e.g. Product cover letter" /></label><label className={labelClass}>Category<select className={inputClass} value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })}>{types.map((type) => <option key={type}>{type}</option>)}</select></label><div className="flex justify-end gap-2"><button type="button" className={secondaryButton} disabled={isSavingMetadata} onClick={() => setAdding(false)}>Cancel</button><button type="submit" disabled={isSavingMetadata} className={primaryButton}>{isSavingMetadata ? 'Saving...' : 'Add document'}</button></div></form></Modal>}
     {deleteId !== null && <Modal title="Delete document?" onClose={() => setDeleteId(null)}><p className="text-sm text-slate-400">This document will be removed from your library.</p><div className="mt-5 flex justify-end gap-2"><button type="button" className={secondaryButton} onClick={() => setDeleteId(null)}>Cancel</button><button type="button" className="rounded-lg bg-rose-500 px-4 py-2 text-sm font-semibold text-white" onClick={confirmDelete}>Delete</button></div></Modal>}
     {previewDocument && <Modal title={previewDocument.name} onClose={() => setPreviewDocument(null)}><div className="min-h-48 overflow-hidden rounded-lg border border-line bg-main">
-      {canPreview && previewDocument.mimeType.startsWith('image/') ? <img src={previewDocument.url} alt={previewDocument.name} className="mx-auto max-h-[65vh] max-w-full object-contain" />
-        : canPreview && previewDocument.mimeType === 'application/pdf' ? <iframe title={`Preview ${previewDocument.name}`} src={previewDocument.url} className="h-[65vh] w-full" />
-          : canPreview && previewDocument.mimeType.startsWith('text/') ? <iframe title={`Preview ${previewDocument.name}`} src={previewDocument.url} className="h-[65vh] w-full bg-white" />
+      {previewDocument.previewKind === 'image' ? <img src={previewDocument.url} alt={previewDocument.name} className="mx-auto max-h-[65vh] max-w-full object-contain" />
+        : previewDocument.previewKind === 'pdf' ? <iframe title={`Preview ${previewDocument.name}`} src={previewDocument.url} sandbox="" className="h-[65vh] w-full" />
+          : previewDocument.previewKind === 'text' ? <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-words p-4 text-sm text-slate-200">{previewText}</pre>
             : <div className="p-6 text-sm text-slate-400">Preview is not available for this file type. Download the file to open it.</div>}
     </div><div className="mt-4 flex justify-end"><button type="button" className={primaryButton} onClick={() => downloadDocument(previewDocument)}><Download size={15} />Download file</button></div></Modal>}
   </div>

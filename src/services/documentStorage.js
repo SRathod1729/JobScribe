@@ -1,5 +1,5 @@
 const DATABASE_NAME = 'jobScribeDocuments'
-const DATABASE_VERSION = 2
+const DATABASE_VERSION = 3
 const DOCUMENTS_STORE = 'documents'
 const RESUMES_STORE = 'resumes'
 const RESUME_PREFERENCES_STORE = 'resumePreferences'
@@ -15,7 +15,10 @@ function openDatabase() {
 
     request.onupgradeneeded = () => {
       const database = request.result
-      if (!database.objectStoreNames.contains(DOCUMENTS_STORE)) database.createObjectStore(DOCUMENTS_STORE, { keyPath: 'id' })
+      const documents = database.objectStoreNames.contains(DOCUMENTS_STORE)
+        ? request.transaction.objectStore(DOCUMENTS_STORE)
+        : database.createObjectStore(DOCUMENTS_STORE, { keyPath: 'id' })
+      if (!documents.indexNames.contains('source')) documents.createIndex('source', 'source', { unique: false })
       if (!database.objectStoreNames.contains(RESUMES_STORE)) database.createObjectStore(RESUMES_STORE, { keyPath: 'id' })
       if (!database.objectStoreNames.contains(RESUME_PREFERENCES_STORE)) database.createObjectStore(RESUME_PREFERENCES_STORE, { keyPath: 'id' })
     }
@@ -59,6 +62,10 @@ async function withStore(storeName, mode, action) {
 
 export function getStoredDocuments() {
   return withStore(DOCUMENTS_STORE, 'readonly', (store) => store.getAll())
+}
+
+export function getStoredMetadataDocuments() {
+  return withStore(DOCUMENTS_STORE, 'readonly', (store) => store.index('source').getAll('metadata'))
 }
 
 export function saveStoredDocument(document) {
