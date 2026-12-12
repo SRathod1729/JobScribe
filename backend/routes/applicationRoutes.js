@@ -1,15 +1,151 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import Application from '../models/Application.js';
 
 const router = Router();
+const allowedStatuses = ['Saved', 'Applied', 'Interview', 'Offer', 'Rejected'];
+const optionalStringFields = ['location', 'jobType', 'jobDescription', 'notes', 'url'];
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
+
+function createMigrationKey(clientId, legacyId) {
+  return createHash('sha256')
+    .update(JSON.stringify([clientId, typeof legacyId, String(legacyId)]))
+    .digest('hex');
+}
+
+function normalizeLegacyApplication(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    return { error: 'Record must be an object.' };
+  }
+
+  const originalId = record.id ?? record._id;
+  if ((typeof originalId !== 'string' && typeof originalId !== 'number') ||
+      String(originalId).trim() === '') {
+    return { error: 'Record must include a valid original ID.' };
+  }
+
+  const company = typeof record.company === 'string' ? record.company.trim() : '';
+  const titleValue = record.title ?? record.jobTitle;
+  const jobTitle = typeof titleValue === 'string' ? titleValue.trim() : '';
+  if (!company || !jobTitle) {
+    return { originalId, error: 'Company and job title are required.' };
+  }
+
+  if (record.status !== undefined && !allowedStatuses.includes(record.status)) {
+    return { originalId, error: 'Status is not supported.' };
+  }
+
+  const application = { company, jobTitle };
+  for (const field of optionalStringFields) {
+    if (record[field] === undefined) continue;
+    if (typeof record[field] !== 'string') {
+      return { originalId, error: `${field} must be a string.` };
+    }
+    application[field] = record[field];
+  }
+
+  if (record.status !== undefined) application.status = record.status;
+
+  const appliedDate = record.date ?? record.appliedDate;
+  if (appliedDate !== undefined) {
+    const parsedDate = new Date(appliedDate);
+    if (Number.isNaN(parsedDate.getTime())) {
+      return { originalId, error: 'Application date is invalid.' };
+    }
+    application.appliedDate = parsedDate;
+  }
+
+  return { originalId, application };
+}
+
+// Migrate local records with a stable per-record key. Retries only read prior records.
+router.post('/migrate', async (req, res, next) => {
+  const { clientId, records } = req.body ?? {};
+
+  if (typeof clientId !== 'string' || !clientId.trim() || clientId.trim().length > 128) {
+    return res.status(400).json({ message: 'A stable clientId (up to 128 characters) is required.' });
+  }
+  if (!Array.isArray(records)) {
+    return res.status(400).json({ message: 'records must be an array.' });
+  }
+
+  const stableClientId = clientId.trim();
+  const results = [];
+
+  for (const record of records) {
+    const normalized = normalizeLegacyApplication(record);
+    if (normalized.error) {
+      results.push({
+        originalId: normalized.originalId ?? record?.id ?? record?._id ?? null,
+        mongoId: null,
+        status: 'rejected',
+        message: normalized.error,
+      });
+      continue;
+    }
+
+    const migrationKey = createMigrationKey(stableClientId, normalized.originalId);
+    const insertDocument = {
+      ...normalized.application,
+      migrationKey,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    try {
+      const existing = await Application.findOne({ migrationKey }).select('_id');
+      let alreadyMigrated = Boolean(existing);
+      let application;
+
+      try {
+        application = await Application.findOneAndUpdate(
+          { migrationKey },
+          { $setOnInsert: insertDocument },
+          {
+            upsert: true,
+            new: true,
+            runValidators: true,
+            setDefaultsOnInsert: true,
+            timestamps: false,
+          },
+        );
+      } catch (error) {
+        // A concurrent retry may win the unique-index race; read its inserted record.
+        if (error.code !== 11000) throw error;
+        alreadyMigrated = true;
+        application = await Application.findOne({ migrationKey });
+        if (!application) throw error;
+      }
+
+      results.push({
+        originalId: normalized.originalId,
+        mongoId: String(application._id),
+        status: alreadyMigrated ? 'already_migrated' : 'migrated',
+      });
+    } catch (error) {
+      if (error.name === 'ValidationError' || error.name === 'CastError') {
+        results.push({
+          originalId: normalized.originalId,
+          mongoId: null,
+          status: 'rejected',
+          message: 'Application validation failed.',
+        });
+        continue;
+      }
+      return next(error);
+    }
+  }
+
+  return res.json({ results });
+});
 
 // Create an application.
 router.post('/', async (req, res, next) => {
   try {
-    const { company, jobTitle } = req.body;
+    const body = req.body ?? {};
+    const { company, jobTitle } = body;
 
     if (typeof company !== 'string' || !company.trim() ||
         typeof jobTitle !== 'string' || !jobTitle.trim()) {
@@ -18,7 +154,17 @@ router.post('/', async (req, res, next) => {
       });
     }
 
-    const application = await Application.create(req.body);
+    const application = await Application.create({
+      company,
+      jobTitle,
+      location: body.location,
+      jobType: body.jobType,
+      status: body.status,
+      appliedDate: body.appliedDate,
+      jobDescription: body.jobDescription,
+      notes: body.notes,
+      url: body.url,
+    });
     return res.status(201).json(application);
   } catch (error) {
     if (error.name === 'ValidationError' || error.name === 'CastError') {
@@ -62,9 +208,18 @@ router.put('/:id', async (req, res, next) => {
   }
 
   try {
+    const allowedUpdateFields = [
+      'company', 'jobTitle', 'location', 'jobType', 'status',
+      'appliedDate', 'jobDescription', 'notes', 'url',
+    ];
+    const update = Object.fromEntries(
+      allowedUpdateFields
+        .filter((field) => Object.hasOwn(req.body ?? {}, field))
+        .map((field) => [field, req.body[field]]),
+    );
     const application = await Application.findByIdAndUpdate(
       req.params.id,
-      req.body,
+      update,
       { new: true, runValidators: true, context: 'query' },
     );
 

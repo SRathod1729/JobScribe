@@ -22,8 +22,12 @@ const applicationSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["Applied", "Interview", "Offer", "Rejected"],
+      enum: ["Saved", "Applied", "Interview", "Offer", "Rejected"],
       default: "Applied",
+    },
+    url: {
+      type: String,
+      default: "",
     },
     appliedDate: {
       type: Date,
@@ -36,6 +40,12 @@ const applicationSchema = new mongoose.Schema(
     notes: {
       type: String,
       default: "",
+    },
+    migrationKey: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true,
     },
   },
   {
