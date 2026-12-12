@@ -164,6 +164,24 @@ export function AppDataProvider({ children }) {
   const [isApplicationModalOpen, setIsApplicationModalOpen] = useState(false)
   const [settings, setSettings] = useState(loadSettings)
 
+  function createApplication(application) {
+    const createdApplication = { ...application, id: Date.now() }
+    setApplications((currentApplications) => [createdApplication, ...currentApplications])
+    return createdApplication
+  }
+
+  function updateApplication(id, application) {
+    const updatedApplication = { ...application, id }
+    setApplications((currentApplications) => currentApplications.map((item) => (
+      item.id === id ? updatedApplication : item
+    )))
+    return updatedApplication
+  }
+
+  function deleteApplication(id) {
+    setApplications((currentApplications) => currentApplications.filter((item) => item.id !== id))
+  }
+
   useEffect(() => {
     try {
       localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(applications))
@@ -253,7 +271,7 @@ export function AppDataProvider({ children }) {
     }
   }, [settings])
 
-  return <AppDataContext.Provider value={{ applications, setApplications, resumes, setResumes, resumesLoading, resumesError, documents, setDocuments, documentsLoading, documentsError, reminders, setReminders, settings, setSettings, isApplicationModalOpen, setIsApplicationModalOpen }}>{children}</AppDataContext.Provider>
+  return <AppDataContext.Provider value={{ applications, setApplications, createApplication, updateApplication, deleteApplication, resumes, setResumes, resumesLoading, resumesError, documents, setDocuments, documentsLoading, documentsError, reminders, setReminders, settings, setSettings, isApplicationModalOpen, setIsApplicationModalOpen }}>{children}</AppDataContext.Provider>
 }
 
 export function useAppData() {

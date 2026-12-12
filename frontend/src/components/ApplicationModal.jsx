@@ -17,7 +17,7 @@ function createBlankApplication() {
 }
 
 export default function ApplicationModal({ application = null, onClose }) {
-  const { setApplications } = useAppData()
+  const { createApplication, updateApplication } = useAppData()
   const [form, setForm] = useState(() => application ? { ...application } : createBlankApplication())
   const [errors, setErrors] = useState({})
   const isEditing = Boolean(application)
@@ -51,13 +51,10 @@ export default function ApplicationModal({ application = null, onClose }) {
     }
 
     if (isEditing) {
-      setApplications((items) => items.map((item) => (
-        item.id === application.id ? { ...savedApplication, id: item.id } : item
-      )))
+      updateApplication(application.id, savedApplication)
     } else {
-      setApplications((items) => [{ ...savedApplication, id: Date.now() }, ...items])
+      createApplication(savedApplication)
     }
-
     onClose()
   }
 
