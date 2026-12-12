@@ -46,6 +46,11 @@ const applicationSchema = new mongoose.Schema(
       trim: true,
       unique: true,
       sparse: true,
+      set: (value) => (
+        value == null || (typeof value === "string" && value.trim() === "")
+          ? undefined
+          : value
+      ),
     },
   },
   {

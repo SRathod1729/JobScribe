@@ -17,6 +17,8 @@ test('migration retries are idempotent and normal CRUD keeps url/status while pr
   assert.equal(Application.schema.path('url').defaultValue, '');
   assert.equal(Application.schema.path('migrationKey').options.unique, true);
   assert.equal(Application.schema.path('migrationKey').options.sparse, true);
+  assert.equal(new Application({ company: 'Test', jobTitle: 'Role', migrationKey: null }).toObject().migrationKey, undefined);
+  assert.equal(new Application({ company: 'Test', jobTitle: 'Role', migrationKey: '   ' }).toObject().migrationKey, undefined);
 
   const records = new Map();
   let nextId = 1;
@@ -35,7 +37,9 @@ test('migration retries are idempotent and normal CRUD keeps url/status while pr
   );
   Application.findOneAndUpdate = async ({ migrationKey }, update) => {
     const existing = [...records.values()].find((record) => record.migrationKey === migrationKey);
-    if (existing) return existing;
+    if (existing) {
+      return { value: existing, lastErrorObject: { updatedExisting: true } };
+    }
 
     const document = {
       _id: `migration-${nextId++}`,
@@ -44,7 +48,7 @@ test('migration retries are idempotent and normal CRUD keeps url/status while pr
       url: update.$setOnInsert.url ?? '',
     };
     records.set(String(document._id), document);
-    return document;
+    return { value: document, lastErrorObject: { updatedExisting: false, upserted: document._id } };
   };
   const crudId = '507f1f77bcf86cd799439011';
   Application.create = async (fields) => {
@@ -94,6 +98,8 @@ test('migration retries are idempotent and normal CRUD keeps url/status while pr
     });
     assert.equal(firstResponse.status, 200);
     const firstResult = await firstResponse.json();
+    assert.equal(firstResult.success, true);
+    assert.deepEqual(firstResult.summary, { total: 2, migrated: 2, alreadyMigrated: 0, rejected: 0 });
     assert.equal(firstResult.results.length, 2);
     assert.deepEqual(firstResult.results.map((item) => item.originalId), [101, 202]);
     assert.equal(firstResult.results[0].status, 'migrated');
@@ -115,22 +121,65 @@ test('migration retries are idempotent and normal CRUD keeps url/status while pr
     });
     assert.equal(retryResponse.status, 200);
     const retryResult = await retryResponse.json();
+    assert.equal(retryResult.success, true);
+    assert.deepEqual(retryResult.summary, { total: 2, migrated: 0, alreadyMigrated: 2, rejected: 0 });
     assert.deepEqual(retryResult.results.map((item) => item.status), ['already_migrated', 'already_migrated']);
     assert.deepEqual(retryResult.results.map((item) => item.mongoId), ['migration-1', 'migration-2']);
     assert.equal(records.size, 2, 'retry must not create duplicate documents');
     assert.equal(records.get('migration-1').company, 'Example One', 'retry must not overwrite migrated data');
 
+    const partialResponse = await request('/migrate', {
+      method: 'POST',
+      body: JSON.stringify({
+        clientId: 'test-client-1',
+        records: [
+          migrationPayload.records[0],
+          { id: 303, company: 'Example Three', title: 'Analyst' },
+          { id: 404, company: 'Missing title' },
+        ],
+      }),
+    });
+    assert.equal(partialResponse.status, 422);
+    const partialResult = await partialResponse.json();
+    assert.equal(partialResult.success, false);
+    assert.deepEqual(partialResult.summary, { total: 3, migrated: 1, alreadyMigrated: 1, rejected: 1 });
+    assert.equal(partialResult.results[2].status, 'rejected');
+    assert.equal(records.size, 3);
+
+    const concurrentPayload = {
+      clientId: 'test-client-1',
+      records: [{ id: 505, company: 'Concurrent Co', title: 'Engineer' }],
+    };
+    const concurrentResponses = await Promise.all([
+      request('/migrate', { method: 'POST', body: JSON.stringify(concurrentPayload) }),
+      request('/migrate', { method: 'POST', body: JSON.stringify(concurrentPayload) }),
+    ]);
+    const concurrentResults = await Promise.all(concurrentResponses.map((response) => response.json()));
+    assert.deepEqual(
+      concurrentResults.map((result) => result.results[0].status).sort(),
+      ['already_migrated', 'migrated'],
+    );
+    assert.deepEqual(
+      concurrentResults.map((result) => result.summary).sort((left, right) => left.migrated - right.migrated),
+      [
+        { total: 1, migrated: 0, alreadyMigrated: 1, rejected: 0 },
+        { total: 1, migrated: 1, alreadyMigrated: 0, rejected: 0 },
+      ],
+    );
+    assert.equal(records.size, 4, 'concurrent retry stub should insert the same legacy record once');
+
     const createResponse = await request('/', {
       method: 'POST',
-      body: JSON.stringify({ company: 'CRUD Co', jobTitle: 'Developer', status: 'Saved', url: 'https://example.com' }),
+      body: JSON.stringify({ company: 'CRUD Co', jobTitle: 'Developer', status: 'Saved', url: 'https://example.com', migrationKey: 'not-allowed' }),
     });
     assert.equal(createResponse.status, 201);
     assert.equal(records.get(crudId).status, 'Saved');
     assert.equal(records.get(crudId).url, 'https://example.com');
+    assert.equal(records.get(crudId).migrationKey, undefined);
 
     const listResponse = await request('/');
     assert.equal(listResponse.status, 200);
-    assert.equal((await listResponse.json()).length, 3);
+    assert.equal((await listResponse.json()).length, 5);
     assert.equal((await request(`/${crudId}`)).status, 200);
 
     const updateResponse = await request(`/${crudId}`, {

@@ -60,7 +60,7 @@ function normalizeLegacyApplication(record) {
   return { originalId, application };
 }
 
-// Migrate local records with a stable per-record key. Retries only read prior records.
+// Migrate local records with a stable per-record key. Upserts only insert new records.
 router.post('/migrate', async (req, res, next) => {
   const { clientId, records } = req.body ?? {};
 
@@ -95,22 +95,24 @@ router.post('/migrate', async (req, res, next) => {
     };
 
     try {
-      const existing = await Application.findOne({ migrationKey }).select('_id');
-      let alreadyMigrated = Boolean(existing);
       let application;
+      let alreadyMigrated;
 
       try {
-        application = await Application.findOneAndUpdate(
+        const upsertResult = await Application.findOneAndUpdate(
           { migrationKey },
           { $setOnInsert: insertDocument },
           {
             upsert: true,
             new: true,
+            includeResultMetadata: true,
             runValidators: true,
             setDefaultsOnInsert: true,
             timestamps: false,
           },
         );
+        application = upsertResult.value;
+        alreadyMigrated = upsertResult.lastErrorObject?.updatedExisting === true;
       } catch (error) {
         // A concurrent retry may win the unique-index race; read its inserted record.
         if (error.code !== 11000) throw error;
@@ -118,6 +120,8 @@ router.post('/migrate', async (req, res, next) => {
         application = await Application.findOne({ migrationKey });
         if (!application) throw error;
       }
+
+      if (!application) throw new Error('Migration upsert returned no application.');
 
       results.push({
         originalId: normalized.originalId,
@@ -138,7 +142,20 @@ router.post('/migrate', async (req, res, next) => {
     }
   }
 
-  return res.json({ results });
+  const summary = results.reduce((counts, result) => {
+    if (result.status === 'migrated') counts.migrated += 1;
+    else if (result.status === 'already_migrated') counts.alreadyMigrated += 1;
+    else if (result.status === 'rejected') counts.rejected += 1;
+    return counts;
+  }, {
+    total: records.length,
+    migrated: 0,
+    alreadyMigrated: 0,
+    rejected: 0,
+  });
+  const success = summary.rejected === 0;
+
+  return res.status(success ? 200 : 422).json({ success, summary, results });
 });
 
 // Create an application.
