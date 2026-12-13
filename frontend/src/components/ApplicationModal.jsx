@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useAppData } from '../context/AppDataContext.jsx'
 import Modal from './Modal.jsx'
 import { inputClass, labelClass, primaryButton, secondaryButton } from './FormFields.jsx'
@@ -20,7 +20,17 @@ export default function ApplicationModal({ application = null, onClose }) {
   const { createApplication, updateApplication } = useAppData()
   const [form, setForm] = useState(() => application ? { ...application } : createBlankApplication())
   const [errors, setErrors] = useState({})
+  const [apiError, setApiError] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
+  const saveInProgress = useRef(false)
   const isEditing = Boolean(application)
+
+  function closeModal() {
+    if (saveInProgress.current) return
+    setApiError('')
+    setIsSaving(false)
+    onClose()
+  }
 
   function updateField(name, value) {
     setForm((current) => ({ ...current, [name]: value }))
@@ -32,8 +42,9 @@ export default function ApplicationModal({ application = null, onClose }) {
     }
   }
 
-  function saveApplication(event) {
+  async function saveApplication(event) {
     event.preventDefault()
+    if (saveInProgress.current) return
 
     const nextErrors = {
       company: form.company.trim() ? '' : 'Company is required.',
@@ -50,16 +61,27 @@ export default function ApplicationModal({ application = null, onClose }) {
       url: form.url.trim(),
     }
 
-    if (isEditing) {
-      updateApplication(application.id, savedApplication)
-    } else {
-      createApplication(savedApplication)
+    saveInProgress.current = true
+    setIsSaving(true)
+    setApiError('')
+
+    try {
+      if (isEditing) {
+        await updateApplication(application.id, savedApplication)
+      } else {
+        await createApplication(savedApplication)
+      }
+      onClose()
+    } catch (error) {
+      setApiError(error.message || 'Could not save the application. Please try again.')
+    } finally {
+      saveInProgress.current = false
+      setIsSaving(false)
     }
-    onClose()
   }
 
   return (
-    <Modal title={isEditing ? 'Edit application' : 'Add application'} onClose={onClose}>
+    <Modal title={isEditing ? 'Edit application' : 'Add application'} onClose={closeModal}>
       <form noValidate onSubmit={saveApplication} className="space-y-4">
         {[
           ['Company', 'company'],
@@ -94,9 +116,13 @@ export default function ApplicationModal({ application = null, onClose }) {
           </label>
         </div>
 
+        {apiError && <p role="alert" className="rounded-lg border border-rose-400/20 bg-rose-400/10 px-3 py-2 text-sm text-rose-300">{apiError}</p>}
+
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className={secondaryButton} onClick={onClose}>Cancel</button>
-          <button type="submit" className={primaryButton}>{isEditing ? 'Save application' : 'Add application'}</button>
+          <button type="button" className={secondaryButton} onClick={closeModal} disabled={isSaving}>Cancel</button>
+          <button type="submit" className={primaryButton} disabled={isSaving} aria-busy={isSaving}>
+            {isSaving ? 'Saving...' : isEditing ? 'Save application' : 'Add application'}
+          </button>
         </div>
       </form>
     </Modal>

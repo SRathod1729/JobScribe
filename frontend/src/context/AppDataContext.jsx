@@ -1,11 +1,15 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getDefaultResumeId, getStoredMetadataDocuments, getStoredResumes } from '../services/documentStorage.js'
+import {
+  createApplication as createApplicationRequest,
+  deleteApplication as deleteApplicationRequest,
+  getApplications,
+  updateApplication as updateApplicationRequest,
+} from '../services/applicationApi.js'
 
 const AppDataContext = createContext(null)
 const SETTINGS_STORAGE_KEY = 'jobscribe-settings'
-const APPLICATIONS_STORAGE_KEY = 'jobScribeApplications'
 const REMINDERS_STORAGE_KEY = 'jobScribeReminders'
-const applicationStatuses = ['Saved', 'Applied', 'Interview', 'Offer', 'Rejected']
 
 const defaultSettings = {
   name: 'Sakshi Rathod',
@@ -26,72 +30,10 @@ function loadSettings() {
   }
 }
 
-function daysAgo(days) {
-  const date = new Date()
-  date.setDate(date.getDate() - days)
-  return date.toISOString().slice(0, 10)
-}
-
 function daysAhead(days) {
   const date = new Date()
   date.setDate(date.getDate() + days)
   return date.toISOString().slice(0, 10)
-}
-
-const startingApplications = [
-  { id: 1, company: 'Figma', title: 'Product Designer', status: 'Interview', date: daysAgo(2), location: 'Remote', url: 'figma.com/careers' },
-  { id: 2, company: 'Stripe', title: 'Frontend Engineer', status: 'Applied', date: daysAgo(5), location: 'San Francisco, CA', url: '' },
-  { id: 3, company: 'Linear', title: 'Product Designer', status: 'Applied', date: daysAgo(10), location: 'Remote', url: '' },
-  { id: 4, company: 'Webflow', title: 'UI Engineer', status: 'Saved', date: daysAgo(16), location: 'New York, NY', url: '' },
-  { id: 5, company: 'Notion', title: 'UX Engineer', status: 'Offer', date: daysAgo(23), location: 'Remote', url: '' },
-]
-
-function loadApplications() {
-  try {
-    const savedApplications = localStorage.getItem(APPLICATIONS_STORAGE_KEY)
-
-    // Keep the demo records on a first visit, but respect even an intentionally empty saved list.
-    if (savedApplications === null) return startingApplications
-
-    const parsedApplications = JSON.parse(savedApplications)
-    if (!Array.isArray(parsedApplications)) return startingApplications
-
-    const usedIds = new Set()
-    return parsedApplications.reduce((applications, item, index) => {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) return applications
-
-      const id = item.id ?? `saved-${Date.now()}-${index}`
-      const idKey = String(id)
-      if (usedIds.has(idKey)) return applications
-      usedIds.add(idKey)
-
-      const company = item.company ?? item.companyName
-      const title = item.title ?? item.jobTitle ?? item.role
-      if (typeof company !== 'string' || !company.trim() || typeof title !== 'string' || !title.trim()) {
-        return applications
-      }
-
-      const date = typeof item.date === 'string' && !Number.isNaN(Date.parse(item.date))
-        ? item.date
-        : new Date().toISOString().slice(0, 10)
-
-      applications.push({
-        ...item,
-        id,
-        company: company.trim(),
-        title: title.trim(),
-        status: applicationStatuses.includes(item.status) ? item.status : 'Saved',
-        date,
-        location: typeof item.location === 'string' ? item.location : '',
-        url: typeof item.url === 'string' ? item.url : '',
-      })
-
-      return applications
-    }, [])
-  } catch {
-    // Fall back to the demo list if storage is unavailable or contains invalid JSON.
-    return startingApplications
-  }
 }
 
 const startingReminders = [
@@ -146,7 +88,10 @@ function loadReminders() {
 }
 
 export function AppDataProvider({ children }) {
-  const [applications, setApplications] = useState(loadApplications)
+  const [applications, setApplications] = useState([])
+  const [applicationsLoading, setApplicationsLoading] = useState(true)
+  const [applicationsError, setApplicationsError] = useState('')
+  const applicationsRequestId = useRef(0)
   const [resumes, setResumes] = useState([
     { id: 1, name: 'Jordan_Davis_Product_Resume.pdf', size: '248 KB', updated: 'Jun 8, 2024', isDefault: true },
     { id: 2, name: 'Jordan_Davis_Engineering_Resume.pdf', size: '312 KB', updated: 'Jun 2, 2024', isDefault: false },
@@ -164,31 +109,88 @@ export function AppDataProvider({ children }) {
   const [isApplicationModalOpen, setIsApplicationModalOpen] = useState(false)
   const [settings, setSettings] = useState(loadSettings)
 
-  function createApplication(application) {
-    const createdApplication = { ...application, id: Date.now() }
-    setApplications((currentApplications) => [createdApplication, ...currentApplications])
-    return createdApplication
+  const loadApplications = useCallback(async () => {
+    const requestId = applicationsRequestId.current + 1
+    applicationsRequestId.current = requestId
+    setApplicationsLoading(true)
+    setApplicationsError('')
+
+    try {
+      const savedApplications = await getApplications()
+      if (applicationsRequestId.current === requestId) {
+        setApplications(savedApplications)
+      }
+      return savedApplications
+    } catch (error) {
+      if (applicationsRequestId.current === requestId) {
+        setApplicationsError(error.message || 'Could not load applications from the server.')
+      }
+      throw error
+    } finally {
+      if (applicationsRequestId.current === requestId) {
+        setApplicationsLoading(false)
+      }
+    }
+  }, [])
+
+  const retryLoadApplications = useCallback(async () => {
+    try {
+      await loadApplications()
+      return true
+    } catch {
+      return false
+    }
+  }, [loadApplications])
+
+  async function createApplication(application) {
+    try {
+      const createdApplication = await createApplicationRequest(application)
+      setApplications((currentApplications) => [
+        createdApplication,
+        ...currentApplications.filter((item) => String(item.id) !== String(createdApplication.id)),
+      ])
+      setApplicationsError('')
+      return createdApplication
+    } catch (error) {
+      setApplicationsError(error.message || 'Could not create the application.')
+      throw error
+    }
   }
 
-  function updateApplication(id, application) {
-    const updatedApplication = { ...application, id }
-    setApplications((currentApplications) => currentApplications.map((item) => (
-      item.id === id ? updatedApplication : item
-    )))
-    return updatedApplication
+  async function updateApplication(id, application) {
+    try {
+      const updatedApplication = await updateApplicationRequest(id, application)
+      setApplications((currentApplications) => currentApplications.map((item) => (
+        String(item.id) === String(updatedApplication.id) ? updatedApplication : item
+      )))
+      setApplicationsError('')
+      return updatedApplication
+    } catch (error) {
+      setApplicationsError(error.message || 'Could not update the application.')
+      throw error
+    }
   }
 
-  function deleteApplication(id) {
-    setApplications((currentApplications) => currentApplications.filter((item) => item.id !== id))
+  async function deleteApplication(id) {
+    try {
+      const result = await deleteApplicationRequest(id)
+      setApplications((currentApplications) => currentApplications.filter((item) => (
+        String(item.id) !== String(id)
+      )))
+      setApplicationsError('')
+      return result
+    } catch (error) {
+      setApplicationsError(error.message || 'Could not delete the application.')
+      throw error
+    }
   }
 
   useEffect(() => {
-    try {
-      localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(applications))
-    } catch {
-      // The app remains usable if browser storage is disabled or full.
+    loadApplications().catch(() => {})
+    return () => {
+      applicationsRequestId.current += 1
     }
-  }, [applications])
+  }, [loadApplications])
 
   useEffect(() => {
     try {
@@ -271,7 +273,7 @@ export function AppDataProvider({ children }) {
     }
   }, [settings])
 
-  return <AppDataContext.Provider value={{ applications, setApplications, createApplication, updateApplication, deleteApplication, resumes, setResumes, resumesLoading, resumesError, documents, setDocuments, documentsLoading, documentsError, reminders, setReminders, settings, setSettings, isApplicationModalOpen, setIsApplicationModalOpen }}>{children}</AppDataContext.Provider>
+  return <AppDataContext.Provider value={{ applications, applicationsLoading, applicationsError, retryLoadApplications, createApplication, updateApplication, deleteApplication, resumes, setResumes, resumesLoading, resumesError, documents, setDocuments, documentsLoading, documentsError, reminders, setReminders, settings, setSettings, isApplicationModalOpen, setIsApplicationModalOpen }}>{children}</AppDataContext.Provider>
 }
 
 export function useAppData() {
